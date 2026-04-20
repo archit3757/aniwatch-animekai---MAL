@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>AniWatch → MAL Exporter</title>
+  <style>
+    body { font-family: Arial; padding: 20px; }
+    button { margin-top: 10px; padding: 8px 16px; cursor: pointer; }
+    #progressBar { width: 100%; height: 10px; background: #ddd; margin-top: 10px; }
+    #progressFill { height: 10px; width: 0%; background: #4caf50; }
+    .item { margin: 4px 0; }
+  </style>
+</head>
+<body>
+
+<h2>AniWatch → MAL Exporter</h2>
+
+<input type="file" id="fileInput" multiple accept=".html,.htm">
+
+<br>
+
+<button onclick="startLookup()">Look up MAL IDs</button>
+<button onclick="downloadXML()">Download XML</button>
+
+<div id="progressBar">
+  <div id="progressFill"></div>
+</div>
+
+<h3>Anime List</h3>
+<div id="output"></div>
+
+<script>
+let pages = [];
+let ANIME_LIST = [];
+
+/* ---------- FILE INPUT ---------- */
+
+document.getElementById("fileInput").addEventListener("change", function(e) {
+  handleFiles(e.target.files);
+});
+
+function handleFiles(files) {
+  const arr = Array.from(files);
+  let loaded = 0;
+
+  for (let i = 0; i < arr.length; i++) {
+    const file = arr[i];
+
+    const reader = new FileReader();
+
+    reader.onload = function (e) {
+      const doc = new DOMParser().parseFromString(e.target.result, 'text/html');
+
+      const anime = extractAnime(doc, file.name);
+
+      console.log("Parsed anime:", anime);
+
+      pages.push({ name: file.name, anime });
+
+      loaded++;
+
+      if (loaded === arr.length) {
+        rebuild();
+      }
+    };
+
+    reader.readAsText(file);
+  }
+}
+
+/* ---------- EXTRACTION ---------- */
+function extractAnime(doc, src) {
+  const out = [];
+  const seen = new Set();
+
+  // Format 1 (your new file)
+  const items1 = doc.querySelectorAll('.aitem');
+
+  for (let i = 0; i < items1.length; i++) {
+    const link = items1[i].querySelector('a.title');
+
+    if (!link) continue;
+
+    const title = (link.getAttribute('title') || '').trim();
+
+    if (!title) continue;
+
+    const key = title.toLowerCase();
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ title, src });
+    }
+  }
+
+  // Format 2 (old AniWatch)
+  const links = doc.querySelectorAll('a[href*="/watch/"]');
+
+  for (let i = 0; i < links.length; i++) {
+    const link = links[i];
+
+    const title = (
+      link.getAttribute('title') ||
+      link.textContent ||
+      ''
+    ).trim();
+
+    if (!title) continue;
+
+    const key = title.toLowerCase();
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ title, src });
+    }
+  }
+
+  return out;
+}
+
+/* ---------- BUILD LIST ---------- */
+
+function rebuild() {
+  const map = new Map();
+
+  for (let i = 0; i < pages.length; i++) {
+    const p = pages[i];
+
+    for (let j = 0; j < p.anime.length; j++) {
+      const a = p.anime[j];
+
+      const key = a.title.toLowerCase();
+
+      if (!map.has(key)) {
+        map.set(key, a);
+      }
+    }
+  }
+
+  ANIME_LIST = Array.from(map.values());
+
+  render();
+}
+
+/* ---------- RENDER ---------- */
+
+function render() {
+  const output = document.getElementById("output");
+  output.innerHTML = "";
+
+  for (let i = 0; i < ANIME_LIST.length; i++) {
+    const div = document.createElement("div");
+    div.className = "item";
+    div.textContent = (i + 1) + ". " + ANIME_LIST[i].title;
+    output.appendChild(div);
+  }
+}
+
+/* ---------- JIKAN LOOKUP ---------- */
+
+async function lookupJikan(title) {
+  const url = "https://api.jikan.moe/v4/anime?q=" + encodeURIComponent(title) + "&limit=1";
+
+  try {
+    const res = await fetch(url);
+
+    if (!res.ok) return null;
+
+    const data = await res.json();
+
+    if (!data.data || data.data.length === 0) return null;
+
+    return data.data[0].mal_id;
+
+  } catch {
+    return null;
+  }
+}
+
+/* ---------- LOOKUP PROCESS ---------- */
+
+async function startLookup() {
+  if (ANIME_LIST.length === 0) {
+    alert("Upload files first");
+    return;
+  }
+
+  for (let i = 0; i < ANIME_LIST.length; i++) {
+    const anime = ANIME_LIST[i];
+
+    const id = await lookupJikan(anime.title);
+
+    anime.malId = id;
+
+    console.log(anime.title, id);
+
+    // progress
+    const percent = ((i + 1) / ANIME_LIST.length) * 100;
+    document.getElementById("progressFill").style.width = percent + "%";
+
+    // avoid rate limit
+    await new Promise(r => setTimeout(r, 400));
+  }
+
+  alert("Lookup complete");
+}
+
+/* ---------- XML EXPORT ---------- */
+
+function downloadXML() {
+  if (ANIME_LIST.length === 0) return;
+
+  let xml = `<?xml version="1.0" encoding="UTF-8"?>\n<myanimelist>\n`;
+
+  for (let i = 0; i < ANIME_LIST.length; i++) {
+    const a = ANIME_LIST[i];
+
+    const id = a.malId || 0;
+
+    xml += `
+  <anime>
+    <series_animedb_id>${id}</series_animedb_id>
+    <series_title>${escapeXML(a.title)}</series_title>
+    <my_status>Completed</my_status>
+  </anime>`;
+  }
+
+  xml += `\n</myanimelist>`;
+
+  const blob = new Blob([xml], { type: "application/xml" });
+  const url = URL.createObjectURL(blob);
+
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "animelist.xml";
+  a.click();
+
+  URL.revokeObjectURL(url);
+}
+
+function escapeXML(str) {
+  return str.replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+}
+</script>
+
+</body>
+</html>
